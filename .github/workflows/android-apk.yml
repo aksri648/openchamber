@@ -4,9 +4,16 @@ name: Build Android APK
 # release APK to the repository's Releases section.
 #
 # Signing: the app module's build.gradle enables release signing when the
-# OPENCHAMBER_ANDROID_KEYSTORE_* env vars are present. This workflow generates a
-# default keystore on the fly and passes those vars, so `assembleRelease` yields
-# a v1/v2-signed APK that installs directly (sideload) with no manual secrets.
+# OPENCHAMBER_ANDROID_KEYSTORE_* env vars are present. This workflow restores a
+# persistent keystore from repo secrets and passes those vars, so
+# `assembleRelease` yields a v1/v2-signed APK that installs directly (sideload).
+# Because the key is stable across runs, installed builds can be upgraded in place.
+#
+# Required repo secrets (set via `gh secret set`):
+#   • ANDROID_KEYSTORE_BASE64   — base64 of the PKCS12/JKS keystore
+#   • ANDROID_KEYSTORE_PASSWORD — keystore (store) password
+#   • ANDROID_KEY_ALIAS         — key alias
+#   • ANDROID_KEY_PASSWORD      — key password
 #
 # Triggers:
 #   • Pushing a tag like `v1.2.3` — creates/updates the release for that tag.
@@ -76,20 +83,24 @@ jobs:
           echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
           echo "Resolved release tag: ${TAG} (versionName ${VERSION_NAME})"
 
-      - name: Generate default signing keystore
+      - name: Restore signing keystore from secrets
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          KEYSTORE="${RUNNER_TEMP}/openchamber-release.keystore"
-          keytool -genkeypair -v \
-            -keystore "${KEYSTORE}" \
-            -alias openchamber \
-            -keyalg RSA -keysize 2048 -validity 10000 \
-            -storepass openchamber -keypass openchamber \
-            -dname "CN=OpenChamber, OU=Mobile, O=OpenChamber, L=NA, ST=NA, C=US"
+          if [ -z "${ANDROID_KEYSTORE_BASE64}" ]; then
+            echo "Missing ANDROID_KEYSTORE_BASE64 secret. Add the signing secrets to the repo." >&2
+            exit 1
+          fi
+          KEYSTORE="${RUNNER_TEMP}/openchamber-release.p12"
+          echo "${ANDROID_KEYSTORE_BASE64}" | base64 -d > "${KEYSTORE}"
           # Expose signing config to Gradle (see client/mobile/android/app/build.gradle).
           echo "OPENCHAMBER_ANDROID_KEYSTORE_PATH=${KEYSTORE}" >> "$GITHUB_ENV"
-          echo "OPENCHAMBER_ANDROID_KEYSTORE_PASSWORD=openchamber" >> "$GITHUB_ENV"
-          echo "OPENCHAMBER_ANDROID_KEY_ALIAS=openchamber" >> "$GITHUB_ENV"
-          echo "OPENCHAMBER_ANDROID_KEY_PASSWORD=openchamber" >> "$GITHUB_ENV"
+          echo "OPENCHAMBER_ANDROID_KEYSTORE_PASSWORD=${ANDROID_KEYSTORE_PASSWORD}" >> "$GITHUB_ENV"
+          echo "OPENCHAMBER_ANDROID_KEY_ALIAS=${ANDROID_KEY_ALIAS}" >> "$GITHUB_ENV"
+          echo "OPENCHAMBER_ANDROID_KEY_PASSWORD=${ANDROID_KEY_PASSWORD}" >> "$GITHUB_ENV"
 
       - name: Build signed release APK
         working-directory: client/mobile
